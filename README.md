@@ -95,35 +95,51 @@ Sizes are measured per container on bld1 on 2026-10-07 (`host="bld1"` in the dev
 VictoriaMetrics): small jobs ≤613 MiB / ≤1.73 cores; validate-crm 6.0 GiB at its 6Gi limit
 and 4.1 cores, mobile checks 3.6 GiB / 3.3 cores; migrations compat ≤1346 MiB.
 
+The CPU request is the pool's concurrency limit: the node admits pods while the requests fit
+its 21.5 allocatable cores, so a request below what the job burns lets more jobs onto the box
+than it has cores. On 2026-10-09 `pr-heavy` and `pr-small` went to `10m` live; on 2026-11-30 the
+node then ran ~20 busy cores of 24 vCPU with 16–18% of the demand stolen by the hypervisor, and
+because the kernel has no `CONFIG_PARAVIRT_TIME_ACCOUNTING` the stolen time is billed to the
+processes — jest's 2000 ms per-test CPU budget failed a trivial test on main at 2038 ms CPU in
+1801 ms wall. Requests are therefore the
+average cores a job of the pool burns over its run (2026-11-30, pod CPU ÷ job duration):
+validate-api 2.5, validate-crm 3.0 → `3`; Flutter tests 2.1, Android APK 2.4, Flutter static 1.2,
+Flutter codegen 0.9 → `2`; pr-small jobs 0.34 → `250m`.
+
 | scale set | tier | PriorityClass | runner req → lim | job pod req → lim | MAX |
 | --- | --- | --- | --- | --- | --- |
-| `izi-x-pr-small` | pr | — | 250m/512Mi → 2/1Gi | — | 20 |
-| `izi-x-pr-heavy` | pr | — | 2/4Gi → 4/6Gi | — | 6 |
-| `izi-x-pr-k8s` | pr | — | 100m/256Mi → 1/1Gi | 1/2Gi → 4/6Gi | 6 |
-| `izi-x-main-small` | main | `ci-main` | 250m/512Mi → 2/1Gi | — | 3 |
-| `izi-x-main-heavy` | main | `ci-main` | 2/4Gi → 4/6Gi | — | 4 |
-| `izi-x-main-k8s` | main | `ci-main` | 100m/256Mi → 1/1Gi | 1/2Gi → 4/6Gi | 2 |
-| `izi-x-release-small` | release | `ci-release` | 250m/512Mi → 2/1Gi | — | 4 |
-| `izi-x-release-large` | release | `ci-release` | 2/4Gi → 4/6Gi | — | 5 |
+| `izi-x-pr-small` | pr | — | 250m/512Mi → 2/1Gi | — | 32 |
+| `izi-x-pr-heavy` | pr | `ci-pr-heavy` | 2/6Gi → 4/6Gi | — | 9 |
+| `izi-x-pr-required` | pr | `ci-pr-required` | 3/4608Mi → 4/6Gi | — | 7 |
+| `izi-x-pr-required-small` | pr | `ci-pr-required` | 50m/512Mi → 2/1Gi | — | 6 |
+| `izi-x-pr-k8s` | pr | — | 100m/256Mi → 1/1Gi | 1/2Gi → 4/6Gi | 16 |
+| `izi-x-main-small` | main | `ci-main` | 100m/512Mi → 2/1Gi | — | 22 |
+| `izi-x-main-heavy` | main | `ci-main` | 3/6Gi → 4/6Gi | — | 5 |
+| `izi-x-main-k8s` | main | `ci-main` | 100m/256Mi → 1/1Gi | 4/6Gi → 8/6Gi | 1 |
+| `izi-x-release-small` | release | `ci-release` | 50m/512Mi → 2/1Gi | — | 17 |
+| `izi-x-release-large` | release | `ci-release` | 3/6Gi → 4/6Gi | — | 3 |
 
 All izi-x pools run with `DIND_EXTERNALS=false` and `CI_HOST_CACHE=true`
 (`scripts/install-ci-host-cache.sh` must have run on the node first). Service containers of
-`k8s` jobs get the `manifests/limitrange-arc-izi-x.yaml` defaults.
+`k8s` jobs get the `manifests/limitrange-arc-izi-x.yaml` defaults; the `main-k8s` job pod
+template is `izi-x/izi-x-infra` `ops/build-cluster-runners/main-job-template.yaml`.
 
 ```bash
 # First: kubectl apply -f manifests/runner-priority-classes.yaml manifests/limitrange-arc-izi-x.yaml
 COMMON="APP_ID=3743839 INSTALL_ID=133105803 ORG=izi-x NAMESPACE=arc-izi-x IMAGE=ghcr.io/izi-x/actions-runner:<sha> PRIVATE_KEY_FILE=<app>.pem DIND_EXTERNALS=false CI_HOST_CACHE=true"
-SMALL="DIND=false CPU_REQUEST=250m MEM_REQUEST=512Mi CPU_LIMIT=2 MEM_LIMIT=1Gi WORK_SIZE=4Gi"
-HEAVY="DIND=false CPU_REQUEST=2 MEM_REQUEST=4Gi CPU_LIMIT=4 MEM_LIMIT=6Gi WORK_SIZE=16Gi"
+SMALL="DIND=false MEM_REQUEST=512Mi CPU_LIMIT=2 MEM_LIMIT=1Gi WORK_SIZE=4Gi"
+HEAVY="DIND=false CPU_LIMIT=4 MEM_LIMIT=6Gi WORK_SIZE=16Gi"
 K8S="DIND=false CONTAINER_MODE=kubernetes-novolume CPU_REQUEST=1 MEM_REQUEST=2Gi CPU_LIMIT=4 MEM_LIMIT=6Gi WORK_SIZE=8Gi"
-env $COMMON $SMALL NAME=izi-x-pr-small      MIN=1 MAX=20 scripts/deploy-scale-set.sh
-env $COMMON $HEAVY NAME=izi-x-pr-heavy      MIN=0 MAX=6  scripts/deploy-scale-set.sh
-env $COMMON $K8S   NAME=izi-x-pr-k8s        MIN=0 MAX=6  scripts/deploy-scale-set.sh
-env $COMMON $SMALL NAME=izi-x-main-small    MIN=0 MAX=3  PRIORITY_CLASS=ci-main scripts/deploy-scale-set.sh
-env $COMMON $HEAVY NAME=izi-x-main-heavy    MIN=0 MAX=4  PRIORITY_CLASS=ci-main scripts/deploy-scale-set.sh
-env $COMMON $K8S   NAME=izi-x-main-k8s      MIN=0 MAX=2  PRIORITY_CLASS=ci-main scripts/deploy-scale-set.sh
-env $COMMON $SMALL NAME=izi-x-release-small MIN=0 MAX=4  PRIORITY_CLASS=ci-release scripts/deploy-scale-set.sh
-env $COMMON $HEAVY NAME=izi-x-release-large MIN=0 MAX=5  PRIORITY_CLASS=ci-release scripts/deploy-scale-set.sh
+env $COMMON $SMALL CPU_REQUEST=250m NAME=izi-x-pr-small                     MIN=1 MAX=32 scripts/deploy-scale-set.sh
+env $COMMON $HEAVY CPU_REQUEST=2 MEM_REQUEST=6Gi    NAME=izi-x-pr-heavy     MIN=0 MAX=9  PRIORITY_CLASS=ci-pr-heavy scripts/deploy-scale-set.sh
+env $COMMON $HEAVY CPU_REQUEST=3 MEM_REQUEST=4608Mi NAME=izi-x-pr-required  MIN=0 MAX=7  PRIORITY_CLASS=ci-pr-required scripts/deploy-scale-set.sh
+env $COMMON $SMALL CPU_REQUEST=50m NAME=izi-x-pr-required-small             MIN=0 MAX=6  PRIORITY_CLASS=ci-pr-required scripts/deploy-scale-set.sh
+env $COMMON $K8S   NAME=izi-x-pr-k8s                                         MIN=0 MAX=16 scripts/deploy-scale-set.sh
+env $COMMON $SMALL CPU_REQUEST=100m NAME=izi-x-main-small                   MIN=0 MAX=22 PRIORITY_CLASS=ci-main scripts/deploy-scale-set.sh
+env $COMMON $HEAVY CPU_REQUEST=3 MEM_REQUEST=6Gi    NAME=izi-x-main-heavy   MIN=0 MAX=5  PRIORITY_CLASS=ci-main scripts/deploy-scale-set.sh
+env $COMMON $K8S   NAME=izi-x-main-k8s                                       MIN=0 MAX=1  PRIORITY_CLASS=ci-main scripts/deploy-scale-set.sh
+env $COMMON $SMALL CPU_REQUEST=50m NAME=izi-x-release-small                 MIN=0 MAX=17 PRIORITY_CLASS=ci-release scripts/deploy-scale-set.sh
+env $COMMON $HEAVY CPU_REQUEST=3 MEM_REQUEST=6Gi    NAME=izi-x-release-large MIN=0 MAX=3 PRIORITY_CLASS=ci-release scripts/deploy-scale-set.sh
 ```
 
 To change only sizing on a live pool, `helm get values` it and `helm upgrade` the same pinned

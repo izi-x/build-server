@@ -1,5 +1,6 @@
 # Runner pod priorities on the shared build host: release ahead of main ahead of
-# everything else (PR pools carry no class, like the Miraj pool). A class only
+# PR heavy ahead of PR required checks ahead of everything else (pr-small, pr-k8s
+# and the Miraj pool carry no class). A class only
 # orders pending pods when the node runs out of requests. preemptionPolicy: Never
 # on purpose — classes are cluster-wide, and buildkitd, registry-cache, the ARC
 # listeners and the Miraj runners all sit at priority 0, so a preempting release
@@ -23,3 +24,21 @@ value: 2000
 preemptionPolicy: Never
 globalDefault: false
 description: CI jobs on the main branch
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: ci-pr-heavy
+value: 1500
+preemptionPolicy: Never
+globalDefault: false
+description: PR heavy runners (6Gi) ahead of pr-small in scheduler queue; no preemption. izi-sre 28.11.2026
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: ci-pr-required
+value: 1000
+preemptionPolicy: Never
+globalDefault: false
+description: Required checks of pull requests
