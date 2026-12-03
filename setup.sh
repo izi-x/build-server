@@ -23,6 +23,15 @@ apt-get install -y -qq curl git jq ufw
 # the setup-qemu-action registration did not, and cost every job 150–270 s.
 apt-get install -y -qq qemu-user-static
 
+echo "=== Root filesystem ==="
+# ext4 flushes a file to disk as soon as it is closed after being truncated and
+# rewritten (auto_da_alloc). `flutter test` rewrites one 130 MB kernel snapshot per
+# test file, so on 2026-12-03 that alone was 653 of the 976 GB bld1 wrote in a day.
+if [[ "$(findmnt -no FSTYPE /)" == ext4 ]] && ! findmnt -no OPTIONS / | grep -qw noauto_da_alloc; then
+  sed -i -E 's/^([^#[:space:]]+[[:space:]]+\/[[:space:]]+ext4[[:space:]]+[^[:space:]]+)/\1,noauto_da_alloc/' /etc/fstab
+  mount -o remount,noauto_da_alloc /
+fi
+
 echo "=== k3s (single-node Kubernetes) ==="
 if ! command -v k3s >/dev/null 2>&1; then
   curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik --disable=servicelb --write-kubeconfig-mode=644" sh -
