@@ -233,7 +233,8 @@ containerMode:
   type: $CONTAINER_MODE
 YAML
 # The runner container only drives the hooks; the job's resources above belong to the job pod.
-CPU_REQUEST=100m MEM_REQUEST=256Mi CPU_LIMIT=1 MEM_LIMIT=1Gi
+# Its request is what it uses while a job runs (p50–p75 on bld1, 2026-11-28..30): 0.17–0.19 cores, 0.21–0.22 GiB.
+CPU_REQUEST=150m MEM_REQUEST=192Mi CPU_LIMIT=1 MEM_LIMIT=1Gi
 HOOK_ENV="
       - { name: ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE, value: /home/runner/hook-template/template.yaml }"
 HOOK_MOUNT="
