@@ -1,0 +1,108 @@
+name: Build EMQX
+
+# The last free EMQX image is 5.8.9, while the 5.8 branch stays under Apache-2.0 and keeps
+# getting security fixes. This builds that branch from source with EMQX's own Dockerfile.
+#
+# Here and not in izi-x: our contours run on amd64 and arm64, and GitHub gives native arm64
+# machines for free only to public repositories. Under QEMU the Erlang JIT crashes.
+#
+# The result is a release with one OCI image file per architecture. izi-x packages/emqx takes
+# the files by checksum, so a published release is never overwritten: a new EMQX version is a
+# new VERSION and COMMIT.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/build-emqx.yml
+      - scripts/emqx-smoke.sh
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-emqx.yml
+      - scripts/emqx-smoke.sh
+  workflow_dispatch:
+
+concurrency:
+  group: build-emqx-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: 5.8.12
+  # Tag e5.8.12 of emqx/emqx.
+  COMMIT: ee945abff0486895264985a04b7f727677102e14
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: self
+      - uses: actions/checkout@v4
+        with:
+          repository: emqx/emqx
+          ref: ${{ env.COMMIT }}
+          path: emqx
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        working-directory: emqx
+        env:
+          BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+        run: |
+          # The free edition reads its version from a v* tag; without one it is 5.8.12-g<commit>.
+          git tag "v$VERSION"
+          docker buildx build . \
+            --file deploy/docker/Dockerfile \
+            --build-arg PROFILE=emqx \
+            --label org.opencontainers.image.source=https://github.com/emqx/emqx \
+            --label org.opencontainers.image.revision="$COMMIT" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "emqx:$VERSION" \
+            --output "type=oci,dest=$GITHUB_WORKSPACE/emqx-$VERSION-${{ matrix.arch }}.oci.tar" \
+            --output type=docker
+      - name: Three nodes form one cluster of the free edition
+        run: self/scripts/emqx-smoke.sh "emqx:$VERSION" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emqx-${{ matrix.arch }}
+          path: emqx-*.oci.tar
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "emqx-$VERSION" >/dev/null 2>&1; then
+            echo "emqx-$VERSION is already published"
+            exit 0
+          fi
+          sha256sum emqx-*.oci.tar | tee SHA256SUMS
+          gh release create "emqx-$VERSION" emqx-*.oci.tar SHA256SUMS \
+            --target "$GITHUB_SHA" \
+            --title "EMQX $VERSION" \
+            --notes "EMQX $VERSION, free edition (Apache-2.0), built from https://github.com/emqx/emqx/commit/$COMMIT with its own Dockerfile. OCI image files for linux/amd64 and linux/arm64."
